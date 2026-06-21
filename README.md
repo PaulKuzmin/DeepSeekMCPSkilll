@@ -20,6 +20,7 @@ ASP.NET Core, набор тестов и минимальное демо на Wi
 - [Обычный чат и режим агента](#обычный-чат-и-режим-агента)
 - [Навыки (Skills)](#навыки-skills)
 - [MCP-серверы](#mcp-серверы)
+- [База знаний (RAG как инструмент)](#база-знаний-rag-как-инструмент)
 - [Устойчивость к сбоям](#устойчивость-к-сбоям)
 - [ASP.NET Core / Dependency Injection](#aspnet-core--dependency-injection)
 - [Справочник API](#справочник-api)
@@ -36,9 +37,10 @@ ASP.NET Core, набор тестов и минимальное демо на Wi
 | Получение моделей DeepSeek через API | `DeepSeekClientFactory.ListModelsAsync` |
 | Использование skills при запросах | `Skills/` (`SKILL.md` + инструмент `use_skill`) |
 | Использование MCP-серверов | `Mcp/` (stdio + HTTP/SSE, авто-reconnect) |
+| База знаний (RAG как инструмент) | `Knowledge/` (`IKnowledgeSearch` → `search_knowledge_base`) |
 | Агентская работа и чат | `DeepSeekAgent`, `AgentBuilder` |
 | Запуск с выбранной моделью | `WithModel(...)` / `DefaultModel` |
-| Тесты | `tests/` (42 теста, офлайн + опциональные live) |
+| Тесты | `tests/` (46 тестов, офлайн + опциональные live) |
 | Демо | `demo/` (WinForms) |
 
 ---
@@ -70,6 +72,7 @@ DeepSeekMcpSkills.slnx
 │  ├─ DeepSeek/    — клиент к API, опции, модели
 │  ├─ Skills/      — навыки SKILL.md, реестр, инструмент use_skill
 │  ├─ Mcp/         — подключение MCP, прокси-инструменты, авто-reconnect
+│  ├─ Knowledge/   — база знаний: IKnowledgeSearch, инструмент search_knowledge_base
 │  ├─ Agent/       — DeepSeekAgent, AgentBuilder, режимы навыков
 │  └─ DependencyInjection/ — регистрация в DI, фабрика агентов
 ├─ tests/DeepSeek.Agents.Tests/        — xUnit (офлайн + опциональные live-тесты)
@@ -238,6 +241,77 @@ new McpServerConfig
 
 Инструменты всех серверов автоматически становятся доступны модели. Имена не конфликтуют между
 серверами благодаря префиксации именем сервера на стороне SDK.
+
+---
+
+## База знаний (RAG как инструмент)
+
+База знаний подключается как инструмент `search_knowledge_base`: модель сама вызывает поиск,
+получает релевантные документы и формирует ответ на их основе (со ссылкой на источник). Это
+встаёт в тот же агентский цикл, что скиллы и MCP.
+
+Реализуйте интерфейс `IKnowledgeSearch` под свой бэкенд (Manticore, Postgres FTS/pgvector и т.п.):
+
+```csharp
+public interface IKnowledgeSearch
+{
+    Task<IReadOnlyList<KnowledgeDocument>> SearchAsync(KnowledgeQuery query, CancellationToken ct = default);
+}
+```
+
+Подключение — автономно или через DI:
+
+```csharp
+// Автономно
+new AgentBuilder().WithKnowledgeBase(myKnowledgeSearch);
+
+// DI — просто зарегистрируйте свою реализацию, фабрика подхватит её автоматически
+builder.Services.AddSingleton<IKnowledgeSearch, ManticoreKnowledgeSearch>();
+builder.Services.AddDeepSeekAgents(o => { /* ... */ });
+```
+
+Для старта/тестов есть `InMemoryKnowledgeSearch` (поиск по совпадению слов):
+
+```csharp
+var kb = new InMemoryKnowledgeSearch(
+[
+    new KnowledgeDocument
+    {
+        Id = "kb/levels/platinum",
+        Title = "Уровень Платинум",
+        Content = "Платинум — высший уровень. Условия: оборот от 1 000 000 ₽/год, " +
+                  "бесплатная доставка, персональный менеджер, поддержка 24/7.",
+        Source = "kb/levels/platinum",
+    },
+]);
+
+await using var agent = await new AgentBuilder().WithKnowledgeBase(kb).BuildAsync();
+await agent.RunAsync("Что такое уровень Платинум?");
+// модель вызовет search_knowledge_base и ответит по найденной статье
+```
+
+### Пример адаптера к Manticore (полнотекст)
+
+```csharp
+public sealed class ManticoreKnowledgeSearch(NpgsqlDataSource db) : IKnowledgeSearch
+{
+    public async Task<IReadOnlyList<KnowledgeDocument>> SearchAsync(KnowledgeQuery query, CancellationToken ct = default)
+    {
+        // Manticore говорит по протоколу MySQL/HTTP; здесь — псевдокод запроса:
+        // SELECT id, title, content, source, WEIGHT() AS w
+        // FROM kb WHERE MATCH(@q) ORDER BY w DESC LIMIT @k
+        // ... выполнить и спроецировать в KnowledgeDocument ...
+        return [];
+    }
+}
+```
+
+> **Важно:** у DeepSeek нет эндпоинта эмбеддингов. Начните с **полнотекстового** поиска (Manticore
+> `MATCH` / Postgres FTS) — для запросов вроде «уровень Платинум» этого достаточно. **Векторный**
+> (семантический) поиск добавите позже, подключив отдельный провайдер эмбеддингов.
+
+Настройки инструмента (имя, описание, `TopK`, обрезка, подсказка в промпт) — через
+`KnowledgeToolOptions` (передаётся в `WithKnowledgeBase(...)` или регистрируется в DI).
 
 ---
 
@@ -425,6 +499,7 @@ builder.Services.AddHttpClient("DeepSeek")
 | `WithSkillMode(SkillMode)` | режим навыков |
 | `AddMcpServer(McpServerConfig)` | MCP-сервер |
 | `WithMcpResilience(McpResilienceOptions)` | политика повторов/reconnect MCP |
+| `WithKnowledgeBase(IKnowledgeSearch, KnowledgeToolOptions?)` | база знаний как инструмент |
 | `WithLoggerFactory(ILoggerFactory)` | логирование повторов/переподключений |
 | `BuildAsync(ct)` | собрать `DeepSeekAgent` |
 
@@ -461,7 +536,11 @@ builder.Services.AddHttpClient("DeepSeek")
 - поле API-ключа (по умолчанию из окружения) и кнопка «Load models» → список моделей;
 - списки навыков и MCP-серверов из `appsettings.json` (галочки вкл/выкл);
 - поле вывода со стримингом, поле ввода, кнопки «Send» и «Cancel» (отмена текущей генерации);
-- переключатели «Agent mode» (инструменты вкл/выкл) и «Apply skills always (active)».
+- переключатели «Agent mode», «Apply skills always (active)» и «Knowledge base».
+
+Демо включает пример **базы знаний** (`InMemoryKnowledgeSearch` на документах из `appsettings.json`:
+уровни лояльности, возврат товара). Спросите «Что такое уровень Платинум?» — модель вызовет
+`search_knowledge_base` и ответит по статье со ссылкой на источник.
 
 Пример навыка лежит в `demo/.../skills/pirate-speak/SKILL.md`.
 

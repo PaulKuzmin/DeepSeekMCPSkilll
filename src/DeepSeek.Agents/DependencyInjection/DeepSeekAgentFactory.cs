@@ -18,6 +18,10 @@ internal sealed class DeepSeekAgentFactory : IDeepSeekAgentFactory, IAsyncDispos
     private readonly SkillRegistry _skills;
     private readonly ILoggerFactory? _loggerFactory;
 
+    // Инструмент базы знаний строится один раз (если IKnowledgeSearch зарегистрирован в DI).
+    private readonly AIFunction? _knowledgeTool;
+    private readonly string? _knowledgeHint;
+
     // Клиент чата на модель: создаётся один раз и переиспользуется (потокобезопасно).
     private readonly ConcurrentDictionary<string, IChatClient> _chatClients = new(StringComparer.Ordinal);
 
@@ -28,12 +32,20 @@ internal sealed class DeepSeekAgentFactory : IDeepSeekAgentFactory, IAsyncDispos
 
     public DeepSeekAgentFactory(
         DeepSeekAgentsOptions options, DeepSeekClientFactory clientFactory, SkillRegistry skills,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        IKnowledgeSearch? knowledgeSearch = null, KnowledgeToolOptions? knowledgeToolOptions = null)
     {
         _options = options;
         _clientFactory = clientFactory;
         _skills = skills;
         _loggerFactory = loggerFactory;
+
+        if (knowledgeSearch is not null)
+        {
+            var ktOptions = knowledgeToolOptions ?? new KnowledgeToolOptions();
+            _knowledgeTool = KnowledgeTool.Create(knowledgeSearch, ktOptions);
+            _knowledgeHint = ktOptions.SystemPromptHint;
+        }
     }
 
     /// <inheritdoc/>
@@ -57,6 +69,13 @@ internal sealed class DeepSeekAgentFactory : IDeepSeekAgentFactory, IAsyncDispos
                 tools.Add(_skills.CreateUseSkillTool());
                 prompt = Combine(prompt, _skills.BuildSystemPromptSection());
             }
+        }
+
+        if (_knowledgeTool is not null)
+        {
+            tools.Add(_knowledgeTool);
+            if (!string.IsNullOrWhiteSpace(_knowledgeHint))
+                prompt = Combine(prompt, _knowledgeHint);
         }
 
         tools.AddRange(await GetMcpToolsAsync(cancellationToken).ConfigureAwait(false));

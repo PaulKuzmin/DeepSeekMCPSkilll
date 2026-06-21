@@ -14,6 +14,9 @@ public sealed class DemoConfig
     /// <summary>Описания MCP-серверов.</summary>
     public List<McpServerEntry> McpServers { get; set; } = [];
 
+    /// <summary>Документы базы знаний (для демонстрации инструмента search_knowledge_base).</summary>
+    public List<KnowledgeEntry> Knowledge { get; set; } = [];
+
     /// <summary>Загружает конфигурацию; при отсутствии файла возвращает пустую.</summary>
     public static DemoConfig Load()
     {
@@ -65,4 +68,29 @@ public sealed class McpServerEntry
     /// <summary>Человекочитаемое представление для списка в UI.</summary>
     public override string ToString() =>
         Transport == McpTransportKind.Stdio ? $"{Name} (stdio: {Command})" : $"{Name} (http: {Url})";
+}
+
+/// <summary>Запись документа базы знаний в <c>appsettings.json</c> демо.</summary>
+public sealed class KnowledgeEntry
+{
+    /// <summary>Идентификатор документа.</summary>
+    public string Id { get; set; } = "";
+
+    /// <summary>Заголовок.</summary>
+    public string? Title { get; set; }
+
+    /// <summary>Текст документа.</summary>
+    public string Content { get; set; } = "";
+
+    /// <summary>Источник для цитирования.</summary>
+    public string? Source { get; set; }
+
+    /// <summary>Преобразует запись в документ библиотеки.</summary>
+    public KnowledgeDocument ToDocument() => new()
+    {
+        Id = Id,
+        Title = Title,
+        Content = Content,
+        Source = Source,
+    };
 }

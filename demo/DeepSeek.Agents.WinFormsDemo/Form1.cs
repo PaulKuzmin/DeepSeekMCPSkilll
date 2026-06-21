@@ -18,6 +18,7 @@ public sealed class Form1 : Form
     private readonly CheckedListBox _mcp = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
     private readonly CheckBox _agentMode = new() { Text = "Agent mode (use skills + MCP tools)", AutoSize = true, Checked = true };
     private readonly CheckBox _activeSkills = new() { Text = "Apply skills always (active)", AutoSize = true, Checked = true };
+    private readonly CheckBox _useKnowledge = new() { Text = "Knowledge base", AutoSize = true, Checked = true };
     private readonly Button _newChat = new() { Text = "New chat", AutoSize = true };
     private readonly TextBox _output = new()
     {
@@ -60,6 +61,7 @@ public sealed class Form1 : Form
         _mcp.ItemCheck += (_, _) => BeginInvoke(InvalidateAgent);
         _agentMode.CheckedChanged += (_, _) => { if (_agent is not null) _agent.ToolsEnabled = _agentMode.Checked; };
         _activeSkills.CheckedChanged += (_, _) => InvalidateAgent();
+        _useKnowledge.CheckedChanged += (_, _) => InvalidateAgent();
     }
 
     private void BuildLayout()
@@ -105,6 +107,7 @@ public sealed class Form1 : Form
         var flags = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
         flags.Controls.Add(_agentMode);
         flags.Controls.Add(_activeSkills);
+        flags.Controls.Add(_useKnowledge);
         flags.Controls.Add(_cancel);
         flags.Controls.Add(_newChat);
         bottom.Controls.Add(flags, 0, 1);
@@ -223,6 +226,13 @@ public sealed class Form1 : Form
 
         foreach (var index in _mcp.CheckedIndices.Cast<int>())
             builder.AddMcpServer(_config.McpServers[index].ToConfig());
+
+        // База знаний: документы из appsettings.json → инструмент search_knowledge_base.
+        if (_useKnowledge.Checked && _config.Knowledge.Count > 0)
+        {
+            var documents = _config.Knowledge.Select(k => k.ToDocument());
+            builder.WithKnowledgeBase(new InMemoryKnowledgeSearch(documents));
+        }
 
         _agent = await builder.BuildAsync(cancellationToken);
         AppendLine("[info] Session started.");

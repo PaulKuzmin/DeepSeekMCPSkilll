@@ -70,7 +70,9 @@ public static class DeepSeekAgentsServiceCollectionExtensions
             sp.GetRequiredService<DeepSeekAgentsOptions>(),
             sp.GetRequiredService<DeepSeekClientFactory>(),
             sp.GetRequiredService<SkillRegistry>(),
-            sp.GetService<ILoggerFactory>()));
+            sp.GetService<ILoggerFactory>(),
+            sp.GetService<IKnowledgeSearch>(),          // опционально: зарегистрируйте свой адаптер БЗ
+            sp.GetService<KnowledgeToolOptions>()));
 
         // Для удобства: готовый function-invoking клиент чата для модели по умолчанию (простой одношаговый чат).
         services.TryAddSingleton<IChatClient>(sp =>

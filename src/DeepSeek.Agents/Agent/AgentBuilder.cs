@@ -30,6 +30,8 @@ public sealed class AgentBuilder
     private SkillMode _skillMode = SkillMode.Discoverable;
     private McpResilienceOptions? _mcpResilience;
     private ILoggerFactory? _loggerFactory;
+    private IKnowledgeSearch? _knowledgeSearch;
+    private KnowledgeToolOptions? _knowledgeToolOptions;
 
     /// <summary>Задаёт API-ключ (иначе берётся из переменных окружения).</summary>
     public AgentBuilder WithApiKey(string apiKey)
@@ -101,6 +103,14 @@ public sealed class AgentBuilder
         return this;
     }
 
+    /// <summary>Подключает базу знаний как инструмент <c>search_knowledge_base</c> (RAG в виде инструмента).</summary>
+    public AgentBuilder WithKnowledgeBase(IKnowledgeSearch search, KnowledgeToolOptions? options = null)
+    {
+        _knowledgeSearch = search;
+        _knowledgeToolOptions = options;
+        return this;
+    }
+
     /// <summary>Собирает агента: создаёт клиент чата, загружает навыки и подключает MCP-серверы.</summary>
     public async Task<DeepSeekAgent> BuildAsync(CancellationToken cancellationToken = default)
     {
@@ -133,6 +143,14 @@ public sealed class AgentBuilder
             }
 
             systemPrompt = string.IsNullOrWhiteSpace(systemPrompt) ? section : $"{systemPrompt}\n\n{section}";
+        }
+
+        if (_knowledgeSearch is not null)
+        {
+            tools.Add(KnowledgeTool.Create(_knowledgeSearch, _knowledgeToolOptions));
+            var hint = (_knowledgeToolOptions ?? new KnowledgeToolOptions()).SystemPromptHint;
+            if (!string.IsNullOrWhiteSpace(hint))
+                systemPrompt = string.IsNullOrWhiteSpace(systemPrompt) ? hint : $"{systemPrompt}\n\n{hint}";
         }
 
         McpToolProvider? mcp = null;
