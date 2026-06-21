@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/demo/">
+    <Project Path="demo/DeepSeek.Agents.WinFormsDemo/DeepSeek.Agents.WinFormsDemo.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/DeepSeek.Agents/DeepSeek.Agents.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DeepSeek.Agents.Tests/DeepSeek.Agents.Tests.csproj" />
+  </Folder>
+</Solution>

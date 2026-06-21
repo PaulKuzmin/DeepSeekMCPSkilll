@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <!-- Генерируем XML-документацию, чтобы русские комментарии доходили до IntelliSense потребителя. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- Метаданные пакета (на случай упаковки в NuGet). -->
+    <PackageId>DeepSeek.Agents</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Pavel Kuzmin</Authors>
+    <Description>Библиотека .NET 10 для DeepSeek: модели, навыки в стиле Claude (SKILL.md), MCP-серверы, агентский цикл и DI для ASP.NET Core.</Description>
+    <PackageTags>deepseek;ai;llm;mcp;agents;skills;aspnetcore</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.7.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.7.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.9" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.9" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.9" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.9" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" Version="10.7.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
+    <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,1 +1,507 @@
-# DeepSeekMCPSkilll
+# DeepSeek.Agents
+
+[![Made with AI](https://img.shields.io/badge/Made%20with-AI-8A2BE2?style=for-the-badge&logo=claude&logoColor=white)](https://claude.com/claude-code)
+
+Библиотека на **.NET 10**, объединяющая модели **DeepSeek**, навыки в стиле **Claude (SKILL.md)**,
+подключение **MCP-серверов** и **агентский цикл вызова инструментов** за одним текучим API.
+В комплекте — устойчивость к сбоям (повторы/Polly/авто-reconnect MCP), интеграция с DI для
+ASP.NET Core, набор тестов и минимальное демо на WinForms.
+
+---
+
+## Содержание
+
+- [Возможности](#возможности)
+- [Архитектура и фундамент](#архитектура-и-фундамент)
+- [Структура решения](#структура-решения)
+- [Требования и установка](#требования-и-установка)
+- [Быстрый старт](#быстрый-старт)
+- [Список моделей и выбор модели](#список-моделей-и-выбор-модели)
+- [Обычный чат и режим агента](#обычный-чат-и-режим-агента)
+- [Навыки (Skills)](#навыки-skills)
+- [MCP-серверы](#mcp-серверы)
+- [Устойчивость к сбоям](#устойчивость-к-сбоям)
+- [ASP.NET Core / Dependency Injection](#aspnet-core--dependency-injection)
+- [Справочник API](#справочник-api)
+- [Демо на WinForms](#демо-на-winforms)
+- [Сборка, тесты, запуск](#сборка-тесты-запуск)
+- [Частые вопросы](#частые-вопросы)
+
+---
+
+## Возможности
+
+| Требование | Где реализовано |
+|---|---|
+| Получение моделей DeepSeek через API | `DeepSeekClientFactory.ListModelsAsync` |
+| Использование skills при запросах | `Skills/` (`SKILL.md` + инструмент `use_skill`) |
+| Использование MCP-серверов | `Mcp/` (stdio + HTTP/SSE, авто-reconnect) |
+| Агентская работа и чат | `DeepSeekAgent`, `AgentBuilder` |
+| Запуск с выбранной моделью | `WithModel(...)` / `DefaultModel` |
+| Тесты | `tests/` (42 теста, офлайн + опциональные live) |
+| Демо | `demo/` (WinForms) |
+
+---
+
+## Архитектура и фундамент
+
+Библиотека построена на стандартной экосистеме .NET AI, а не «с нуля»:
+
+- **Доступ к DeepSeek** — `Microsoft.Extensions.AI.OpenAI`: официальный клиент OpenAI направляется
+  на OpenAI-совместимый эндпоинт DeepSeek (`https://api.deepseek.com/v1`) и отдаётся как `IChatClient`.
+- **Цикл вызова инструментов** — `Microsoft.Extensions.AI` `FunctionInvokingChatClient`: цикл
+  «модель просит инструмент → выполнить → вернуть результат → продолжить» работает автоматически.
+- **MCP** — официальный SDK `ModelContextProtocol` (stdio + Streamable HTTP/SSE). Инструменты MCP
+  уже реализуют `AIFunction`, поэтому попадают прямо в `ChatOptions.Tools`.
+- **Навыки** — собственная реализация (готового пакета под .NET нет): загрузчик `SKILL.md` плюс
+  инструмент `use_skill` либо режим «всегда активных» навыков.
+
+> DeepSeek совместим с OpenAI Chat Completions. Tool-calling поддерживает `deepseek-chat`;
+> `deepseek-reasoner` лучше использовать для обычного чата (он возвращает рассуждения и хуже
+> работает с функциями).
+
+---
+
+## Структура решения
+
+```
+DeepSeekMcpSkills.slnx
+├─ src/DeepSeek.Agents/                — библиотека
+│  ├─ DeepSeek/    — клиент к API, опции, модели
+│  ├─ Skills/      — навыки SKILL.md, реестр, инструмент use_skill
+│  ├─ Mcp/         — подключение MCP, прокси-инструменты, авто-reconnect
+│  ├─ Agent/       — DeepSeekAgent, AgentBuilder, режимы навыков
+│  └─ DependencyInjection/ — регистрация в DI, фабрика агентов
+├─ tests/DeepSeek.Agents.Tests/        — xUnit (офлайн + опциональные live-тесты)
+└─ demo/DeepSeek.Agents.WinFormsDemo/  — минимальное приложение-чат
+```
+
+Корневой namespace — `DeepSeek.Agents`.
+
+---
+
+## Требования и установка
+
+- **.NET SDK 10**
+- **API-ключ DeepSeek** — задаётся в коде/конфиге или через переменную окружения
+  `DEEPSEEK_API_KEY` (поддерживается и `DEEPSEEK_KEY`).
+- Для локальных stdio-серверов MCP — **Node.js / `npx`** в PATH.
+
+Задать ключ в окружении:
+
+```powershell
+setx DEEPSEEK_API_KEY "sk-..."
+```
+
+Подключение как проект:
+
+```xml
+<ProjectReference Include="..\src\DeepSeek.Agents\DeepSeek.Agents.csproj" />
+```
+
+---
+
+## Быстрый старт
+
+Автономное использование через `AgentBuilder` (без DI):
+
+```csharp
+using DeepSeek.Agents;
+
+await using var agent = await new AgentBuilder()
+    .WithApiKey(Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")!) // или опустить — возьмётся из env
+    .WithModel("deepseek-chat")
+    .WithSystemPrompt("Ты полезный ассистент.")
+    .BuildAsync();
+
+string reply = await agent.RunAsync("Привет! Что такое MCP?");
+Console.WriteLine(reply);
+```
+
+Со стримингом ответа:
+
+```csharp
+await foreach (var update in agent.RunStreamingAsync("Кратко объясни async/await."))
+    Console.Write(update.Text);
+```
+
+С навыками и MCP-сервером:
+
+```csharp
+await using var agent = await new AgentBuilder()
+    .WithModel("deepseek-chat")
+    .AddSkillDirectory("skills")                       // папки с файлами SKILL.md
+    .WithSkillMode(SkillMode.Active)                   // навыки применяются всегда
+    .AddMcpServer(new McpServerConfig                  // локальный MCP-сервер по stdio
+    {
+        Name = "everything",
+        TransportKind = McpTransportKind.Stdio,
+        Command = "npx",
+        Arguments = ["-y", "@modelcontextprotocol/server-everything"],
+    })
+    .WithMcpResilience(new McpResilienceOptions { MaxRetries = 2 })
+    .BuildAsync();
+
+string answer = await agent.RunAsync("Покажи доступные инструменты и вызови один из них.");
+```
+
+---
+
+## Список моделей и выбор модели
+
+```csharp
+var factory = new DeepSeekClientFactory(new DeepSeekOptions { ApiKey = key });
+
+foreach (var model in await factory.ListModelsAsync())
+    Console.WriteLine(model.Id);   // deepseek-chat, deepseek-reasoner, ...
+```
+
+Модель агента задаётся через `AgentBuilder.WithModel("...")`, в DI — через `DefaultModel`
+или параметр `CreateAgentAsync(model: "...")`.
+
+---
+
+## Обычный чат и режим агента
+
+`DeepSeekAgent.ToolsEnabled` переключает использование инструментов:
+
+```csharp
+agent.ToolsEnabled = true;   // агентский режим: навыки + MCP-инструменты
+agent.ToolsEnabled = false;  // чистый чат (например, для deepseek-reasoner)
+```
+
+Дополнительно:
+
+```csharp
+agent.Reset();                 // очистить историю, сохранив системный промпт
+var history = agent.History;   // прочитать историю разговора
+```
+
+---
+
+## Навыки (Skills)
+
+Навык — это папка с файлом `SKILL.md`: YAML-фронтматтер (метаданные) плюс инструкции в markdown.
+
+```markdown
+---
+name: pirate-speak
+description: Переписывать ответ в пиратском стиле.
+version: "1.0"
+---
+
+# Пиратский стиль
+Переписывай финальный ответ в пиратском стиле: начинай с «Ahoy», заканчивай «⚓».
+```
+
+Два режима применения (`AgentBuilder.WithSkillMode` / `DeepSeekAgentsOptions.SkillMode`):
+
+- **`Discoverable`** (по умолчанию) — модель видит только имя + описание и подгружает полные
+  инструкции по требованию через инструмент `use_skill`. Подходит для большого каталога.
+  ⚠️ Навык срабатывает, только если запрос «совпадает» с ним, поэтому чисто *стилевой* навык
+  (например, «отвечай как пират») не активируется на постороннем фактическом вопросе.
+- **`Active`** — полные инструкции всех навыков кладутся в системный промпт и применяются к
+  **каждому** ответу. Подходит, когда пользователь явно закрепил несколько навыков (стиль и т.п.).
+
+```csharp
+new AgentBuilder()
+    .AddSkillDirectory("skills")
+    .WithSkillMode(SkillMode.Active);
+```
+
+---
+
+## MCP-серверы
+
+Подключение локальных (stdio) и удалённых (HTTP/SSE) MCP-серверов через `McpServerConfig`:
+
+```csharp
+// Локальный сервер (дочерний процесс, stdio)
+new McpServerConfig
+{
+    Name = "everything",
+    TransportKind = McpTransportKind.Stdio,
+    Command = "npx",
+    Arguments = ["-y", "@modelcontextprotocol/server-everything"],
+    Environment = new() { ["MY_VAR"] = "value" },   // опционально
+};
+
+// Удалённый сервер (Streamable HTTP / SSE)
+new McpServerConfig
+{
+    Name = "microsoft-learn",
+    TransportKind = McpTransportKind.Http,
+    Url = "https://learn.microsoft.com/api/mcp",
+    Headers = new() { ["Authorization"] = "Bearer ..." },  // опционально
+};
+```
+
+Инструменты всех серверов автоматически становятся доступны модели. Имена не конфликтуют между
+серверами благодаря префиксации именем сервера на стороне SDK.
+
+---
+
+## Устойчивость к сбоям
+
+Реализована на трёх уровнях:
+
+| Слой | Механизм |
+|---|---|
+| Чат (OpenAI) | встроенный повтор SDK (`MaxRetries`) либо Polly в DI |
+| `GET /models` | собственный повтор с экспоненциальным бэкоффом либо Polly в DI |
+| Вызовы MCP-инструментов | повтор **+ авто-reconnect** при обрывах соединения |
+
+### HTTP-вызовы (чат и список моделей)
+
+```csharp
+new DeepSeekOptions
+{
+    ApiKey = key,
+    MaxRetries = 3,                          // повторы на 408/429/5xx и сетевых ошибках
+    NetworkTimeout = TimeSpan.FromSeconds(60),
+};
+```
+
+В DI по умолчанию включён стандартный конвейер **Polly**
+(`Microsoft.Extensions.Http.Resilience`: повторы + предохранитель + таймауты + ограничитель
+скорости) — см. раздел про DI.
+
+### Вызовы MCP-инструментов и авто-reconnect
+
+Каждый MCP-инструмент — стабильный прокси поверх самовосстанавливающегося соединения. При сбое
+уровня соединения (упал stdio-процесс, оборвался транспорт) соединение **закрывает мёртвую
+сессию, переподключается** (заново запускает процесс / пересоздаёт HTTP-сессию) и повторяет вызов.
+
+> Безопасно для неидемпотентных инструментов: повтор/reconnect срабатывает **только** на сбоях
+> соединения (запрос гарантированно не дошёл), но **не** на ошибках самого инструмента и **не** на
+> таймаутах вызова, где инструмент мог уже выполниться.
+
+```csharp
+new AgentBuilder().WithMcpResilience(new McpResilienceOptions
+{
+    MaxRetries = 2,
+    BaseDelay = TimeSpan.FromMilliseconds(250),
+});
+```
+
+### Логирование
+
+Повторы HTTP и переподключения MCP пишутся в журнал через `ILogger` (по умолчанию отключён).
+
+- **DI** — если в контейнере зарегистрирован `ILoggerFactory` (а в ASP.NET Core он есть всегда),
+  он подхватывается автоматически: ничего настраивать не нужно.
+- **Автономно** — передайте фабрику логгеров в построитель:
+
+```csharp
+new AgentBuilder().WithLoggerFactory(loggerFactory);
+```
+
+Внутренний журнал MCP-клиента (JSON-RPC/транспорт) также включается этим `ILoggerFactory`.
+
+---
+
+## ASP.NET Core / Dependency Injection
+
+Регистрация один раз при старте; затем внедряется `IDeepSeekAgentFactory`, и на каждый разговор
+создаётся отдельный агент. Клиент чата, навыки и MCP-подключения — **общие singleton'ы**
+(MCP-серверы поднимаются один раз, лениво); агент владеет только своей историей.
+
+### Регистрация
+
+```csharp
+// Program.cs
+builder.Services.AddDeepSeekAgents(builder.Configuration.GetSection("DeepSeek"));
+
+// либо в коде:
+builder.Services.AddDeepSeekAgents(o =>
+{
+    o.DefaultModel = "deepseek-chat";
+    o.SystemPrompt = "Ты полезный ассистент.";
+    o.SkillDirectories = ["skills"];
+    o.SkillMode = SkillMode.Active;
+    o.UseStandardResilience = true;          // Polly (по умолчанию)
+    o.NetworkTimeout = TimeSpan.FromSeconds(60);
+});
+```
+
+### Конфигурация (appsettings.json)
+
+```jsonc
+{
+  "DeepSeek": {
+    // ApiKey можно не указывать -> возьмётся из DEEPSEEK_API_KEY / DEEPSEEK_KEY
+    "DefaultModel": "deepseek-chat",
+    "SystemPrompt": "Ты полезный ассистент.",
+    "SkillDirectories": [ "skills" ],
+    "SkillMode": "Active",
+    "UseStandardResilience": true,
+    "McpMaxRetries": 2,
+    "McpServers": [
+      {
+        "Name": "everything",
+        "TransportKind": "Stdio",
+        "Command": "npx",
+        "Arguments": [ "-y", "@modelcontextprotocol/server-everything" ]
+      },
+      {
+        "Name": "microsoft-learn",
+        "TransportKind": "Http",
+        "Url": "https://learn.microsoft.com/api/mcp"
+      }
+    ]
+  }
+}
+```
+
+### Minimal API endpoint
+
+```csharp
+app.MapPost("/chat", async (ChatRequest req, IDeepSeekAgentFactory agents) =>
+{
+    await using var agent = await agents.CreateAgentAsync();   // новый разговор на запрос
+    return Results.Ok(new { reply = await agent.RunAsync(req.Message) });
+});
+
+record ChatRequest(string Message);
+```
+
+### Контроллер с сохранением разговора
+
+Агент хранит историю, поэтому для многошагового диалога держите его (например, в кэше по id сессии),
+а не создавайте на каждый запрос:
+
+```csharp
+[ApiController]
+[Route("api/chat")]
+public sealed class ChatController(IDeepSeekAgentFactory agents, IMemoryCache cache) : ControllerBase
+{
+    [HttpPost("{sessionId}")]
+    public async Task<IActionResult> Post(string sessionId, [FromBody] ChatRequest req)
+    {
+        var agent = await cache.GetOrCreateAsync(sessionId, async _ =>
+            await agents.CreateAgentAsync());
+
+        var reply = await agent!.RunAsync(req.Message);
+        return Ok(new { reply });
+    }
+}
+```
+
+> Не забывайте освобождать агента (`await agent.DisposeAsync()`) при выселении из кэша.
+
+### Зарегистрированные сервисы
+
+| Сервис | Назначение |
+|---|---|
+| `IDeepSeekAgentFactory` | создание агентов на разговор |
+| `IChatClient` | готовый function-invoking клиент для модели по умолчанию (простой чат) |
+| `DeepSeekClientFactory` | список моделей, создание клиентов |
+| `SkillRegistry` | загруженные навыки |
+| `DeepSeekAgentsOptions` | эффективные настройки |
+| `IHttpClientFactory` | при включённом Polly — named-клиент `"DeepSeek"` |
+
+### Тонкая настройка Polly
+
+```csharp
+builder.Services.AddDeepSeekAgents(o => { /* ... */ });
+builder.Services.AddHttpClient("DeepSeek")
+    .AddStandardResilienceHandler(o => o.Retry.MaxRetryAttempts = 5);
+```
+
+---
+
+## Справочник API
+
+### `AgentBuilder`
+
+| Метод | Описание |
+|---|---|
+| `WithApiKey(string)` | API-ключ (иначе из окружения) |
+| `WithBaseUrl(string)` | базовый URL API |
+| `WithModel(string)` | модель |
+| `WithSystemPrompt(string)` | системный промпт |
+| `WithTemperature(float)` | температура |
+| `AddSkillDirectory(string)` | каталог с `SKILL.md` |
+| `WithSkillMode(SkillMode)` | режим навыков |
+| `AddMcpServer(McpServerConfig)` | MCP-сервер |
+| `WithMcpResilience(McpResilienceOptions)` | политика повторов/reconnect MCP |
+| `WithLoggerFactory(ILoggerFactory)` | логирование повторов/переподключений |
+| `BuildAsync(ct)` | собрать `DeepSeekAgent` |
+
+### `DeepSeekAgent`
+
+| Член | Описание |
+|---|---|
+| `RunAsync(message, ct)` | отправить сообщение, вернуть финальный текст |
+| `RunStreamingAsync(message, ct)` | стрим `ChatResponseUpdate` |
+| `ToolsEnabled` | вкл/выкл инструменты |
+| `History` | история разговора |
+| `Reset()` | очистить историю (системный промпт сохраняется) |
+| `DisposeAsync()` | освободить ресурсы (если владеет ими) |
+
+### `DeepSeekClientFactory`
+
+| Член | Описание |
+|---|---|
+| `CreateChatClient(model)` | `IChatClient` для модели |
+| `ListModelsAsync(ct)` | список моделей (`GET /models`) |
+
+### `DeepSeekOptions` / `DeepSeekAgentsOptions`
+
+Ключевые поля: `ApiKey`, `BaseUrl`, `MaxRetries`, `NetworkTimeout`; для DI дополнительно —
+`DefaultModel`, `SystemPrompt`, `Temperature`, `SkillDirectories`, `SkillMode`, `McpServers`,
+`UseStandardResilience`, `McpMaxRetries`, `McpRetryBaseDelay`.
+
+---
+
+## Демо на WinForms
+
+`demo/DeepSeek.Agents.WinFormsDemo` — намеренно простое приложение:
+
+- поле API-ключа (по умолчанию из окружения) и кнопка «Load models» → список моделей;
+- списки навыков и MCP-серверов из `appsettings.json` (галочки вкл/выкл);
+- поле вывода со стримингом, поле ввода, кнопки «Send» и «Cancel» (отмена текущей генерации);
+- переключатели «Agent mode» (инструменты вкл/выкл) и «Apply skills always (active)».
+
+Пример навыка лежит в `demo/.../skills/pirate-speak/SKILL.md`.
+
+```bash
+dotnet run --project demo/DeepSeek.Agents.WinFormsDemo
+```
+
+---
+
+## Сборка, тесты, запуск
+
+```bash
+dotnet build DeepSeekMcpSkills.slnx
+dotnet test  DeepSeekMcpSkills.slnx        # офлайн-тесты; live-тесты идут только при наличии ключа
+dotnet run --project demo/DeepSeek.Agents.WinFormsDemo
+```
+
+Тесты в `LiveApiTests` обращаются к реальному API и реальному MCP-серверу, когда доступны ключ
+(и `npx`), и ничего не делают в противном случае — поэтому `dotnet test` остаётся «зелёным» офлайн.
+
+---
+
+## Частые вопросы
+
+**Навык включён, но не применяется.** Скорее всего активен режим `Discoverable`, а навык —
+стилевой. Включите `SkillMode.Active` (или галочку «Apply skills always» в демо).
+
+**Где взять ключ.** Личный кабинет DeepSeek → API keys. Задайте `DEEPSEEK_API_KEY` или
+`DEEPSEEK_KEY` в окружении, либо передайте в коде/конфиге.
+
+**Файл решения — `.slnx`, а не `.sln`.** Это новый XML-формат решения; команды `dotnet`
+работают с ним напрямую.
+
+**Можно ли без MCP/навыков.** Да: не добавляйте каталоги навыков и MCP-серверы — получится
+обычный чат с выбранной моделью.
+
+**Несколько навыков одновременно.** Да. В режиме `Active` инструкции всех загруженных навыков
+попадают в системный промпт сразу. В режиме `Discoverable` модель может вызвать `use_skill`
+несколько раз за разговор. В демо можно отметить сразу несколько папок навыков.
+
+**Переподключение MCP.** Для stdio упавший процесс перезапускается автоматически при следующем
+вызове инструмента; для HTTP сессия пересоздаётся. Управляется `McpResilienceOptions` /
+`McpMaxRetries`.
