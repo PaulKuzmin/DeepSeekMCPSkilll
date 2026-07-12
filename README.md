@@ -52,8 +52,10 @@
 
 Библиотека построена на стандартной экосистеме .NET AI, а не «с нуля»:
 
-- **Доступ к DeepSeek** — `Microsoft.Extensions.AI.OpenAI`: официальный клиент OpenAI направляется
-  на OpenAI-совместимый эндпоинт DeepSeek (`https://api.deepseek.com/v1`) и отдаётся как `IChatClient`.
+- **Доступ к провайдерам** — `Microsoft.Extensions.AI.OpenAI`: официальный клиент OpenAI
+  направляется на OpenAI-совместимый эндпоинт провайдера (DeepSeek или YandexGPT) и отдаётся как
+  `IChatClient`. Провайдер выбирается через `AiProviderOptions` (`DeepSeekOptions` / `YandexGptOptions`);
+  авторизацию и заголовки провайдера ставит `ProviderAuthHandler`.
 - **Цикл вызова инструментов** — `Microsoft.Extensions.AI` `FunctionInvokingChatClient`: цикл
   «модель просит инструмент → выполнить → вернуть результат → продолжить» работает автоматически.
 - **MCP** — официальный SDK `ModelContextProtocol` (stdio + Streamable HTTP/SSE). Инструменты MCP
@@ -72,7 +74,7 @@
 ```
 DeepSeekMcpSkills.slnx
 ├─ src/DeepSeek.Agents/                — библиотека
-│  ├─ DeepSeek/    — клиент к API, опции, модели
+│  ├─ DeepSeek/    — провайдеры (DeepSeek/YandexGPT): опции, AiClientFactory, ProviderAuthHandler
 │  ├─ Skills/      — навыки SKILL.md, реестр, инструмент use_skill
 │  ├─ Mcp/         — подключение MCP, прокси-инструменты, авто-reconnect
 │  ├─ Knowledge/   — база знаний: IKnowledgeSearch, инструмент search_knowledge_base
@@ -89,14 +91,17 @@ DeepSeekMcpSkills.slnx
 ## Требования и установка
 
 - **.NET SDK 10**
-- **API-ключ DeepSeek** — задаётся в коде/конфиге или через переменную окружения
-  `DEEPSEEK_API_KEY` (поддерживается и `DEEPSEEK_KEY`).
+- **API-ключ провайдера** — задаётся в коде/конфиге или через переменные окружения:
+  - DeepSeek — `DEEPSEEK_API_KEY` (поддерживается и `DEEPSEEK_KEY`);
+  - YandexGPT — `YANDEX_API_KEY` (или `YANDEXGPT_API_KEY`) + `YANDEX_FOLDER_ID`.
 - Для локальных stdio-серверов MCP — **Node.js / `npx`** в PATH.
 
 Задать ключ в окружении:
 
 ```powershell
 setx DEEPSEEK_API_KEY "sk-..."
+# либо для YandexGPT:
+setx YANDEX_API_KEY "AQVN..."; setx YANDEX_FOLDER_ID "b1g..."
 ```
 
 Подключение как проект:
@@ -212,11 +217,15 @@ builder.Services.AddDeepSeekAgents(o =>
 ## Список моделей и выбор модели
 
 ```csharp
-var factory = new DeepSeekClientFactory(new DeepSeekOptions { ApiKey = key });
+// AiClientFactory работает для любого провайдера (DeepSeek/YandexGPT):
+var factory = new AiClientFactory(new DeepSeekOptions { ApiKey = key });
 
 foreach (var model in await factory.ListModelsAsync())
     Console.WriteLine(model.Id);   // deepseek-chat, deepseek-reasoner, ...
 ```
+
+У YandexGPT нет эндпоинта `/models` — `ListModelsAsync` вернёт стандартный список
+(`gpt://<folder>/yandexgpt/latest`, `…/yandexgpt-lite/latest`) по `FolderId`.
 
 Модель агента задаётся через `AgentBuilder.WithModel("...")`, в DI — через `DefaultModel`
 или параметр `CreateAgentAsync(model: "...")`.
@@ -528,16 +537,18 @@ public sealed class ChatController(IDeepSeekAgentFactory agents, IMemoryCache ca
 |---|---|
 | `IDeepSeekAgentFactory` | создание агентов на разговор |
 | `IChatClient` | готовый function-invoking клиент для модели по умолчанию (простой чат) |
-| `DeepSeekClientFactory` | список моделей, создание клиентов |
+| `AiClientFactory` | создание клиентов чата, список моделей (любой провайдер) |
+| `AiProviderOptions` | опции выбранного провайдера (`DeepSeekOptions`/`YandexGptOptions`) |
+| `DeepSeekClientFactory` | back-compat адаптер над `AiClientFactory` |
 | `SkillRegistry` | загруженные навыки |
 | `DeepSeekAgentsOptions` | эффективные настройки |
-| `IHttpClientFactory` | при включённом Polly — named-клиент `"DeepSeek"` |
+| `IHttpClientFactory` | при включённом Polly — named-клиент `"AiAgent"` |
 
 ### Тонкая настройка Polly
 
 ```csharp
 builder.Services.AddDeepSeekAgents(o => { /* ... */ });
-builder.Services.AddHttpClient("DeepSeek")
+builder.Services.AddHttpClient("AiAgent")
     .AddStandardResilienceHandler(o => o.Retry.MaxRetryAttempts = 5);
 ```
 
@@ -549,6 +560,9 @@ builder.Services.AddHttpClient("DeepSeek")
 
 | Метод | Описание |
 |---|---|
+| `UseDeepSeek(apiKey?)` | провайдер DeepSeek |
+| `UseYandexGpt(apiKey?, folderId?)` | провайдер YandexGPT |
+| `WithProvider(AiProviderOptions)` | произвольный провайдер |
 | `WithApiKey(string)` | API-ключ (иначе из окружения) |
 | `WithBaseUrl(string)` | базовый URL API |
 | `WithModel(string)` | модель |
@@ -573,18 +587,20 @@ builder.Services.AddHttpClient("DeepSeek")
 | `Reset()` | очистить историю (системный промпт сохраняется) |
 | `DisposeAsync()` | освободить ресурсы (если владеет ими) |
 
-### `DeepSeekClientFactory`
+### `AiClientFactory` (и back-compat `DeepSeekClientFactory`)
 
 | Член | Описание |
 |---|---|
-| `CreateChatClient(model)` | `IChatClient` для модели |
-| `ListModelsAsync(ct)` | список моделей (`GET /models`) |
+| `CreateChatClient(model)` | `IChatClient` для модели (любой провайдер) |
+| `ListModelsAsync(ct)` | список моделей (`GET /models` или стандартный список у YandexGPT) |
 
-### `DeepSeekOptions` / `DeepSeekAgentsOptions`
+### Опции провайдера / `DeepSeekAgentsOptions`
 
-Ключевые поля: `ApiKey`, `BaseUrl`, `MaxRetries`, `NetworkTimeout`; для DI дополнительно —
-`DefaultModel`, `SystemPrompt`, `Temperature`, `SkillDirectories`, `SkillMode`, `McpServers`,
-`UseStandardResilience`, `McpMaxRetries`, `McpRetryBaseDelay`.
+- `AiProviderOptions` (база) → `DeepSeekOptions`, `YandexGptOptions` (`FolderId`).
+  Общие поля: `ApiKey`, `BaseUrl`, `MaxRetries`, `NetworkTimeout`.
+- `DeepSeekAgentsOptions` (для DI): `Provider` (`AiProviderKind`), `FolderId`, `DefaultModel`,
+  `SystemPrompt`, `Temperature`, `SkillDirectories`, `SkillMode`, `McpServers`,
+  `UseStandardResilience`, `MaxRetries`, `NetworkTimeout`, `McpMaxRetries`, `McpRetryBaseDelay`.
 
 ---
 
@@ -627,8 +643,13 @@ dotnet run --project demo/DeepSeek.Agents.WinFormsDemo
 **Навык включён, но не применяется.** Скорее всего активен режим `Discoverable`, а навык —
 стилевой. Включите `SkillMode.Active` (или галочку «Apply skills always» в демо).
 
-**Где взять ключ.** Личный кабинет DeepSeek → API keys. Задайте `DEEPSEEK_API_KEY` или
-`DEEPSEEK_KEY` в окружении, либо передайте в коде/конфиге.
+**Где взять ключ.** DeepSeek — личный кабинет → API keys (`DEEPSEEK_API_KEY` / `DEEPSEEK_KEY`).
+YandexGPT — сервисный аккаунт Yandex Cloud с ролью `ai.languageModels.user` → API-ключ
+(`YANDEX_API_KEY`) и идентификатор каталога (`YANDEX_FOLDER_ID`).
+
+**DeepSeek или YandexGPT.** Оба работают через один `IChatClient`. Провайдер выбирается
+`AgentBuilder.UseDeepSeek()/UseYandexGpt()` или `DeepSeekAgentsOptions.Provider` в DI. Для YandexGPT
+обязателен `FolderId`, а модель задаётся как `gpt://<folder>/yandexgpt/latest`.
 
 **Файл решения — `.slnx`, а не `.sln`.** Это новый XML-формат решения; команды `dotnet`
 работают с ним напрямую.
