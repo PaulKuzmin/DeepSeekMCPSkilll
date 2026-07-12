@@ -4,14 +4,16 @@ using Microsoft.Extensions.AI;
 namespace DeepSeek.Agents.WinFormsDemo;
 
 /// <summary>
-/// Намеренно минимальный UI поверх библиотеки DeepSeek.Agents: выбрать модель, отметить навыки
-/// и MCP-серверы и общаться — в обычном режиме или в режиме агента (с инструментами).
+/// Намеренно минимальный UI поверх библиотеки DeepSeek.Agents: выбрать провайдера и модель,
+/// отметить навыки и MCP-серверы и общаться — в обычном режиме или в режиме агента (с инструментами).
 /// </summary>
 public sealed class Form1 : Form
 {
     private readonly DemoConfig _config = DemoConfig.Load();
 
     private readonly TextBox _apiKey = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
+    private readonly ComboBox _providerCb = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly TextBox _folderId = new() { Dock = DockStyle.Fill, PlaceholderText = "Folder ID для YandexGPT", Visible = false };
     private readonly Button _loadModels = new() { Text = "Load models", AutoSize = true };
     private readonly ComboBox _model = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown };
     private readonly CheckedListBox _skills = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
@@ -33,11 +35,18 @@ public sealed class Form1 : Form
     private readonly Button _cancel = new() { Text = "Cancel", AutoSize = true, Enabled = false };
 
     private DeepSeekAgent? _agent;
-    private CancellationTokenSource? _cts;   // отмена текущей генерации
+    private CancellationTokenSource? _cts;
+
+    // Модели для каждого провайдера (ленивая загрузка)
+    private readonly Dictionary<string, List<string>> _modelsByProvider = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["DeepSeek"] = ["deepseek-chat"],
+        ["YandexGPT"] = [],  // заполнится после LoadModelsAsync
+    };
 
     public Form1()
     {
-        Text = "DeepSeek Agents — Demo";
+        Text = "DeepSeek / YandexGPT — Demo";
         Width = 920;
         Height = 680;
         StartPosition = FormStartPosition.CenterScreen;
@@ -45,16 +54,25 @@ public sealed class Form1 : Form
         BuildLayout();
         PopulateConfigLists();
 
-        _apiKey.Text = DeepSeekOptions.ResolveApiKeyFromEnvironment() ?? "";
-        _model.Items.AddRange(["deepseek-chat", "deepseek-reasoner"]);
-        _model.SelectedIndex = 0;
+        _apiKey.Text = DeepSeekOptions.ResolveApiKeyFromEnvironment()
+                       ?? YandexGptOptions.ResolveApiKeyFromEnvironment()
+                       ?? "";
+
+        _providerCb.Items.AddRange(["DeepSeek", "YandexGPT"]);
+        _providerCb.SelectedIndex = 0;
+        UpdateModelList();
 
         _loadModels.Click += async (_, _) => await LoadModelsAsync();
+        _providerCb.SelectedIndexChanged += (_, _) =>
+        {
+            _folderId.Visible = (string)_providerCb.SelectedItem! == "YandexGPT";
+            UpdateModelList();
+            InvalidateAgent();
+        };
         _send.Click += async (_, _) => await SendAsync();
         _cancel.Click += (_, _) => _cts?.Cancel();
         _newChat.Click += (_, _) => ResetSession();
 
-        // Любое изменение конфигурации сессии сбрасывает текущего агента — он пересоздастся.
         _model.SelectedIndexChanged += (_, _) => InvalidateAgent();
         _model.TextChanged += (_, _) => InvalidateAgent();
         _skills.ItemCheck += (_, _) => BeginInvoke(InvalidateAgent);
@@ -62,6 +80,36 @@ public sealed class Form1 : Form
         _agentMode.CheckedChanged += (_, _) => { if (_agent is not null) _agent.ToolsEnabled = _agentMode.Checked; };
         _activeSkills.CheckedChanged += (_, _) => InvalidateAgent();
         _useKnowledge.CheckedChanged += (_, _) => InvalidateAgent();
+    }
+
+    private void UpdateModelList()
+    {
+        var provider = (string)_providerCb.SelectedItem!;
+        if (!_modelsByProvider.TryGetValue(provider, out var models))
+            models = ["deepseek-chat"];
+
+        var selected = _model.SelectedItem?.ToString();
+        _model.Items.Clear();
+        _model.Items.AddRange((models.Count > 0 ? models : ["(нет моделей)"]).ToArray<object>());
+        _model.SelectedIndex = _model.Items.Count > 0
+            ? (_model.Items.Contains(selected) ? _model.Items.IndexOf(selected) : 0)
+            : -1;
+    }
+
+    private AiProviderOptions GetProviderOptions()
+    {
+        var key = NullIfEmpty(_apiKey.Text);
+        var provider = (string)_providerCb.SelectedItem!;
+
+        if (provider == "YandexGPT")
+        {
+            var fid = NullIfEmpty(_folderId.Text);
+            var opts = new YandexGptOptions { ApiKey = key };
+            if (fid is not null) opts.FolderId = fid;
+            return opts;
+        }
+
+        return new DeepSeekOptions { ApiKey = key };
     }
 
     private void BuildLayout()
@@ -72,18 +120,25 @@ public sealed class Form1 : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));
 
-        // Строка 0: API-ключ + модель.
-        var top = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, AutoSize = true };
+        // Строка 0: API-ключ + провайдер + FolderId + модель.
+        var top = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 9, AutoSize = true };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
         top.Controls.Add(new Label { Text = "API key:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 8, 3, 3) }, 0, 0);
         top.Controls.Add(_apiKey, 1, 0);
-        top.Controls.Add(_loadModels, 2, 0);
-        top.Controls.Add(new Label { Text = "Model:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 8, 3, 3) }, 3, 0);
-        top.Controls.Add(_model, 4, 0);
+        top.Controls.Add(new Label { Text = "Provider:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(6, 8, 3, 3) }, 2, 0);
+        top.Controls.Add(_providerCb, 3, 0);
+        top.Controls.Add(_folderId, 5, 0);
+        top.Controls.Add(_loadModels, 6, 0);
+        top.Controls.Add(new Label { Text = "Model:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 8, 3, 3) }, 7, 0);
+        top.Controls.Add(_model, 8, 0);
 
         // Строка 1: навыки и MCP рядом.
         var lists = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
@@ -133,17 +188,14 @@ public sealed class Form1 : Form
         try
         {
             SetBusy(true);
-            var factory = new DeepSeekClientFactory(new DeepSeekOptions { ApiKey = NullIfEmpty(_apiKey.Text) });
+            var provider = (string)_providerCb.SelectedItem!;
+            var options = GetProviderOptions();
+            var factory = new AiClientFactory(options);
             var models = await factory.ListModelsAsync();
 
-            var selected = _model.Text;
-            _model.Items.Clear();
-            foreach (var model in models)
-                _model.Items.Add(model.Id);
-            _model.Text = _model.Items.Contains(selected)
-                ? selected
-                : (_model.Items.Count > 0 ? _model.Items[0]!.ToString() : "");
-            AppendLine($"[info] Loaded {models.Count} model(s).");
+            _modelsByProvider[provider] = models.Select(m => m.Id).ToList();
+            UpdateModelList();
+            AppendLine($"[info] Loaded {models.Count} model(s) for {provider}.");
         }
         catch (Exception ex)
         {
@@ -213,8 +265,10 @@ public sealed class Form1 : Form
             return;
 
         var builder = new AgentBuilder()
-            .WithApiKey(_apiKey.Text)
-            .WithModel(string.IsNullOrWhiteSpace(_model.Text) ? "deepseek-chat" : _model.Text)
+            .WithProvider(GetProviderOptions())
+            .WithModel(string.IsNullOrWhiteSpace(_model.Text)
+                ? DefaultModelForProvider()
+                : _model.Text)
             .WithSystemPrompt("You are a helpful assistant. Use available skills and tools when relevant.")
             .WithSkillMode(_activeSkills.Checked ? SkillMode.Active : SkillMode.Discoverable);
 
@@ -227,7 +281,6 @@ public sealed class Form1 : Form
         foreach (var index in _mcp.CheckedIndices.Cast<int>())
             builder.AddMcpServer(_config.McpServers[index].ToConfig());
 
-        // База знаний: документы из appsettings.json → инструмент search_knowledge_base.
         if (_useKnowledge.Checked && _config.Knowledge.Count > 0)
         {
             var documents = _config.Knowledge.Select(k => k.ToDocument());
@@ -258,12 +311,17 @@ public sealed class Form1 : Form
     {
         _send.Enabled = !busy;
         _loadModels.Enabled = !busy;
-        _cancel.Enabled = busy;        // отмена доступна только во время генерации
+        _cancel.Enabled = busy;
         UseWaitCursor = busy;
     }
 
     private void Append(string text) => _output.AppendText(text);
     private void AppendLine(string text) => _output.AppendText(text + Environment.NewLine);
+
+    private string DefaultModelForProvider() =>
+        (string)_providerCb.SelectedItem! == "YandexGPT"
+            ? $"gpt://{_folderId.Text}/yandexgpt/latest"
+            : "deepseek-chat";
 
     private static string? NullIfEmpty(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
 

@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,12 +6,12 @@ using Microsoft.Extensions.Logging;
 
 namespace DeepSeek.Agents;
 
-/// <summary>Регистрация агентов DeepSeek в DI.</summary>
+/// <summary>Регистрация агентов в DI.</summary>
 public static class DeepSeekAgentsServiceCollectionExtensions
 {
-    private const string HttpClientName = "DeepSeek";
+    private const string HttpClientName = "AiAgent";
 
-    /// <summary>Регистрирует агентов DeepSeek через делегат настройки.</summary>
+    /// <summary>Регистрирует агентов через делегат настройки.</summary>
     public static IServiceCollection AddDeepSeekAgents(
         this IServiceCollection services, Action<DeepSeekAgentsOptions> configure)
     {
@@ -22,7 +21,7 @@ public static class DeepSeekAgentsServiceCollectionExtensions
         return AddCore(services, options);
     }
 
-    /// <summary>Регистрирует агентов DeepSeek, привязывая секцию <see cref="IConfiguration"/>.</summary>
+    /// <summary>Регистрирует агентов, привязывая секцию <see cref="IConfiguration"/>.</summary>
     public static IServiceCollection AddDeepSeekAgents(
         this IServiceCollection services, IConfiguration configuration)
     {
@@ -37,58 +36,58 @@ public static class DeepSeekAgentsServiceCollectionExtensions
     {
         services.TryAddSingleton(options);
 
+        var providerOptions = options.BuildProviderOptions();
+        services.TryAddSingleton(providerOptions);
+
         if (options.UseStandardResilience)
         {
-            // Стандартный конвейер Polly (повторы + предохранитель + таймауты) для всех HTTP-вызовов DeepSeek.
-            services.AddHttpClient(HttpClientName, http =>
-            {
-                http.BaseAddress = new Uri(options.BaseUrl.TrimEnd('/') + "/");
-                var key = options.ApiKey ?? DeepSeekOptions.ResolveApiKeyFromEnvironment();
-                if (!string.IsNullOrWhiteSpace(key))
-                    http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
-            }).AddStandardResilienceHandler();
+            // Polly (повторы + предохранитель + таймауты) + авторизация провайдера (Bearer/Api-Key + x-folder-id).
+            services.AddHttpClient(HttpClientName)
+                .AddHttpMessageHandler(() => new ProviderAuthHandler(
+                    providerOptions.AuthScheme, providerOptions.ResolveApiKey(), providerOptions.RequestHeaders))
+                .AddStandardResilienceHandler();
 
             services.TryAddSingleton(sp =>
             {
                 var http = sp.GetRequiredService<IHttpClientFactory>().CreateClient(HttpClientName);
-                // externalHttpClient: true — повторами заведует конвейер Polly, фабрика свои отключает.
-                return new DeepSeekClientFactory(
-                    BuildClientOptions(options), http, externalHttpClient: true,
+                return new AiClientFactory(
+                    sp.GetRequiredService<AiProviderOptions>(), http, externalHttpClient: true,
                     loggerFactory: sp.GetService<ILoggerFactory>());
             });
         }
         else
         {
             services.TryAddSingleton(sp =>
-                new DeepSeekClientFactory(BuildClientOptions(options), loggerFactory: sp.GetService<ILoggerFactory>()));
+                new AiClientFactory(sp.GetRequiredService<AiProviderOptions>(),
+                    loggerFactory: sp.GetService<ILoggerFactory>()));
         }
 
-        // Навыки загружаются один раз при регистрации (singleton-реестр).
+        // Обратная совместимость.
+        services.TryAddSingleton<DeepSeekClientFactory>(sp =>
+        {
+            var opts = sp.GetRequiredService<AiProviderOptions>() is DeepSeekOptions ds
+                ? ds : new DeepSeekOptions();
+            return new DeepSeekClientFactory(opts, loggerFactory: sp.GetService<ILoggerFactory>());
+        });
+
+        // Навыки загружаются один раз при регистрации.
         services.TryAddSingleton(_ => new SkillRegistry(SkillLoader.LoadFrom(options.SkillDirectories)));
 
         services.TryAddSingleton<IDeepSeekAgentFactory>(sp => new DeepSeekAgentFactory(
             sp.GetRequiredService<DeepSeekAgentsOptions>(),
-            sp.GetRequiredService<DeepSeekClientFactory>(),
+            sp.GetRequiredService<AiClientFactory>(),
             sp.GetRequiredService<SkillRegistry>(),
             sp.GetService<ILoggerFactory>(),
-            sp.GetService<IKnowledgeSearch>(),          // опционально: зарегистрируйте свой адаптер БЗ
+            sp.GetService<IKnowledgeSearch>(),
             sp.GetService<KnowledgeToolOptions>()));
 
-        // Для удобства: готовый function-invoking клиент чата для модели по умолчанию (простой одношаговый чат).
+        // Готовый function-invoking клиент чата для модели по умолчанию.
+        var defaultModel = options.GetDefaultModel();
         services.TryAddSingleton<IChatClient>(sp =>
-            new ChatClientBuilder(sp.GetRequiredService<DeepSeekClientFactory>().CreateChatClient(options.DefaultModel))
+            new ChatClientBuilder(sp.GetRequiredService<AiClientFactory>().CreateChatClient(defaultModel))
                 .UseFunctionInvocation()
                 .Build());
 
         return services;
     }
-
-    /// <summary>Переносит общие параметры в <see cref="DeepSeekOptions"/> для фабрики клиента.</summary>
-    private static DeepSeekOptions BuildClientOptions(DeepSeekAgentsOptions options) => new()
-    {
-        ApiKey = options.ApiKey,
-        BaseUrl = options.BaseUrl,
-        MaxRetries = options.MaxRetries,
-        NetworkTimeout = options.NetworkTimeout,
-    };
 }

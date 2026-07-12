@@ -16,12 +16,12 @@ public enum SkillMode
 }
 
 /// <summary>
-/// Текучий (fluent) построитель, который связывает клиент чата DeepSeek с навыками и MCP-серверами
-/// в готовый к работе <see cref="DeepSeekAgent"/>.
+/// Текучий (fluent) построитель агента. Связывает клиент ИИ-провайдера (DeepSeek, YandexGPT и др.)
+/// с навыками и MCP-серверами в готовый к работе <see cref="DeepSeekAgent"/>.
 /// </summary>
 public sealed class AgentBuilder
 {
-    private readonly DeepSeekOptions _deepSeek = new();
+    private AiProviderOptions _providerOptions = new DeepSeekOptions();
     private readonly List<string> _skillDirectories = [];
     private readonly List<McpServerConfig> _mcpServers = [];
     private string _model = "deepseek-chat";
@@ -33,21 +33,58 @@ public sealed class AgentBuilder
     private IKnowledgeSearch? _knowledgeSearch;
     private KnowledgeToolOptions? _knowledgeToolOptions;
 
-    /// <summary>Задаёт API-ключ (иначе берётся из переменных окружения).</summary>
+    // ── Провайдер ──────────────────────────────────────────────
+
+    /// <summary>Задаёт произвольный набор параметров ИИ-провайдера (DeepSeek, YandexGPT, ...).</summary>
+    public AgentBuilder WithProvider(AiProviderOptions options)
+    {
+        _providerOptions = options ?? throw new ArgumentNullException(nameof(options));
+        return this;
+    }
+
+    /// <summary>Использовать DeepSeek (настройки по умолчанию, модель <c>deepseek-chat</c>).</summary>
+    public AgentBuilder UseDeepSeek(string? apiKey = null)
+    {
+        _providerOptions = new DeepSeekOptions();
+        if (apiKey is not null) _providerOptions.ApiKey = apiKey;
+        _model = "deepseek-chat";
+        return this;
+    }
+
+    /// <summary>
+    /// Использовать YandexGPT через AI Studio. Если задан <paramref name="folderId"/>, модель по умолчанию —
+    /// <c>gpt://&lt;folderId&gt;/yandexgpt/latest</c>; иначе задайте модель через <see cref="WithModel"/>.
+    /// </summary>
+    public AgentBuilder UseYandexGpt(string? apiKey = null, string? folderId = null)
+    {
+        var options = new YandexGptOptions();
+        if (apiKey is not null) options.ApiKey = apiKey;
+        if (folderId is not null) options.FolderId = folderId;
+        _providerOptions = options;
+
+        var fid = options.ResolveFolderId();
+        if (!string.IsNullOrWhiteSpace(fid))
+            _model = $"gpt://{fid}/yandexgpt/latest";
+        return this;
+    }
+
+    // ── Общие параметры ────────────────────────────────────────
+
+    /// <summary>Задаёт API-ключ (переопределяет значение в <see cref="AiProviderOptions.ApiKey"/>).</summary>
     public AgentBuilder WithApiKey(string apiKey)
     {
-        _deepSeek.ApiKey = apiKey;
+        _providerOptions.ApiKey = apiKey;
         return this;
     }
 
-    /// <summary>Задаёт базовый URL API DeepSeek.</summary>
+    /// <summary>Задаёт базовый URL API провайдера.</summary>
     public AgentBuilder WithBaseUrl(string baseUrl)
     {
-        _deepSeek.BaseUrl = baseUrl;
+        _providerOptions.BaseUrl = baseUrl;
         return this;
     }
 
-    /// <summary>Задаёт модель (например, <c>deepseek-chat</c> или <c>deepseek-reasoner</c>).</summary>
+    /// <summary>Задаёт модель (например, <c>deepseek-chat</c>, <c>yandexgpt-pro</c>).</summary>
     public AgentBuilder WithModel(string model)
     {
         _model = model;
@@ -89,14 +126,14 @@ public sealed class AgentBuilder
         return this;
     }
 
-    /// <summary>Задаёт политику повторов/переподключения для вызовов MCP-инструментов (по умолчанию без повторов).</summary>
+    /// <summary>Задаёт политику повторов/переподключения для вызовов MCP-инструментов.</summary>
     public AgentBuilder WithMcpResilience(McpResilienceOptions resilience)
     {
         _mcpResilience = resilience;
         return this;
     }
 
-    /// <summary>Задаёт фабрику логгеров (для журнала повторов HTTP и переподключений MCP).</summary>
+    /// <summary>Задаёт фабрику логгеров.</summary>
     public AgentBuilder WithLoggerFactory(ILoggerFactory loggerFactory)
     {
         _loggerFactory = loggerFactory;
@@ -114,9 +151,8 @@ public sealed class AgentBuilder
     /// <summary>Собирает агента: создаёт клиент чата, загружает навыки и подключает MCP-серверы.</summary>
     public async Task<DeepSeekAgent> BuildAsync(CancellationToken cancellationToken = default)
     {
-        var factory = new DeepSeekClientFactory(_deepSeek, loggerFactory: _loggerFactory);
+        var factory = new AiClientFactory(_providerOptions, loggerFactory: _loggerFactory);
 
-        // Оборачиваем «сырой» клиент DeepSeek, чтобы цикл вызова инструментов работал автоматически.
         IChatClient chatClient = new ChatClientBuilder(factory.CreateChatClient(_model))
             .UseFunctionInvocation()
             .Build();
@@ -132,12 +168,10 @@ public sealed class AgentBuilder
             string section;
             if (_skillMode == SkillMode.Active)
             {
-                // Полные инструкции идут прямо в системный промпт — применяются всегда.
                 section = registry.BuildActiveInstructions();
             }
             else
             {
-                // Только рекламируем каталог; модель сама подтягивает инструкции через use_skill.
                 tools.Add(registry.CreateUseSkillTool());
                 section = registry.BuildSystemPromptSection();
             }

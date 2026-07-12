@@ -2,10 +2,11 @@
 
 [![Made with AI](https://img.shields.io/badge/Made%20with-AI-8A2BE2?style=for-the-badge&logo=claude&logoColor=white)](https://claude.com/claude-code)
 
-Библиотека на **.NET 10**, объединяющая модели **DeepSeek**, навыки в стиле **Claude (SKILL.md)**,
-подключение **MCP-серверов** и **агентский цикл вызова инструментов** за одним текучим API.
-В комплекте — устойчивость к сбоям (повторы/Polly/авто-reconnect MCP), интеграция с DI для
-ASP.NET Core, набор тестов и минимальное демо на WinForms.
+Библиотека на **.NET 10**, объединяющая модели **DeepSeek** и **YandexGPT** (Yandex AI Studio),
+навыки в стиле **Claude (SKILL.md)**, базу знаний (RAG как инструмент), подключение **MCP-серверов**
+и **агентский цикл вызова инструментов** за одним текучим API. В комплекте — устойчивость к сбоям
+(повторы/Polly/авто-reconnect MCP), интеграция с DI для ASP.NET Core, набор тестов и минимальное
+демо на WinForms.
 
 ---
 
@@ -16,6 +17,7 @@ ASP.NET Core, набор тестов и минимальное демо на Wi
 - [Структура решения](#структура-решения)
 - [Требования и установка](#требования-и-установка)
 - [Быстрый старт](#быстрый-старт)
+- [Провайдеры: DeepSeek и YandexGPT](#провайдеры-deepseek-и-yandexgpt)
 - [Список моделей и выбор модели](#список-моделей-и-выбор-модели)
 - [Обычный чат и режим агента](#обычный-чат-и-режим-агента)
 - [Навыки (Skills)](#навыки-skills)
@@ -34,14 +36,15 @@ ASP.NET Core, набор тестов и минимальное демо на Wi
 
 | Требование | Где реализовано |
 |---|---|
-| Получение моделей DeepSeek через API | `DeepSeekClientFactory.ListModelsAsync` |
+| Провайдеры DeepSeek и YandexGPT | `AiProviderOptions` / `DeepSeekOptions` / `YandexGptOptions` |
+| Получение списка моделей | `AiClientFactory.ListModelsAsync` |
 | Использование skills при запросах | `Skills/` (`SKILL.md` + инструмент `use_skill`) |
 | Использование MCP-серверов | `Mcp/` (stdio + HTTP/SSE, авто-reconnect) |
 | База знаний (RAG как инструмент) | `Knowledge/` (`IKnowledgeSearch` → `search_knowledge_base`) |
 | Агентская работа и чат | `DeepSeekAgent`, `AgentBuilder` |
 | Запуск с выбранной моделью | `WithModel(...)` / `DefaultModel` |
-| Тесты | `tests/` (46 тестов, офлайн + опциональные live) |
-| Демо | `demo/` (WinForms) |
+| Тесты | `tests/` (52 теста, офлайн + опциональные live) |
+| Демо | `demo/` (WinForms, переключение провайдера) |
 
 ---
 
@@ -149,6 +152,62 @@ string answer = await agent.RunAsync("Покажи доступные инстр
 ```
 
 ---
+
+## Провайдеры: DeepSeek и YandexGPT
+
+Оба провайдера — OpenAI-совместимые, поэтому используется один и тот же `IChatClient`. Различаются
+только эндпоинт, схема авторизации и формат имени модели:
+
+| | DeepSeek | YandexGPT (Yandex AI Studio) |
+|---|---|---|
+| Base URL | `https://api.deepseek.com` | `https://llm.api.cloud.yandex.net` |
+| Авторизация | `Authorization: Bearer <key>` | `Authorization: Api-Key <key>` + заголовок `x-folder-id` |
+| Модель | `deepseek-chat` | `gpt://<folder_id>/yandexgpt/latest` |
+| Env-переменные | `DEEPSEEK_API_KEY` / `DEEPSEEK_KEY` | `YANDEX_API_KEY` / `YANDEXGPT_API_KEY`, `YANDEX_FOLDER_ID` |
+
+> Авторизацию и `x-folder-id` для чата выставляет `ProviderAuthHandler` — он перекрывает заголовок,
+> который по умолчанию ставит OpenAI SDK (иначе YandexGPT отвечал бы `401`).
+
+### Автономно (`AgentBuilder`)
+
+```csharp
+// DeepSeek
+await using var agent = await new AgentBuilder()
+    .UseDeepSeek(apiKey)                     // или ключ из DEEPSEEK_API_KEY
+    .BuildAsync();
+
+// YandexGPT
+await using var agent = await new AgentBuilder()
+    .UseYandexGpt(apiKey, folderId)          // модель по умолчанию gpt://<folder>/yandexgpt/latest
+    .BuildAsync();
+
+// либо явно, любым набором параметров провайдера:
+new AgentBuilder().WithProvider(new YandexGptOptions { ApiKey = key, FolderId = folderId })
+                  .WithModel("gpt://<folder>/yandexgpt-lite/latest");
+```
+
+### В DI (ASP.NET Core)
+
+```csharp
+builder.Services.AddDeepSeekAgents(o =>
+{
+    o.Provider = AiProviderKind.YandexGpt;   // по умолчанию AiProviderKind.DeepSeek
+    o.FolderId = "b1g...";                    // только для YandexGPT
+    // o.ApiKey не указан -> возьмётся из YANDEX_API_KEY / YANDEXGPT_API_KEY
+});
+```
+
+Или через `appsettings.json` (секция биндится в `DeepSeekAgentsOptions`):
+
+```jsonc
+{
+  "DeepSeek": {
+    "Provider": "YandexGpt",
+    "FolderId": "b1g...",
+    "DefaultModel": "gpt://b1g.../yandexgpt/latest"
+  }
+}
+```
 
 ## Список моделей и выбор модели
 
